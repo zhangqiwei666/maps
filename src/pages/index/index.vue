@@ -10,6 +10,9 @@ onShow(() => {
 function openMap() {
   uni.navigateTo({ url: '/pages/map/index' })
 }
+function openH5Map() {
+  uni.navigateTo({ url: '/pages/H5Map/index' })
+}
 </script>
 
 <template>
@@ -20,7 +23,8 @@ function openMap() {
     <view class="card">
       <text class="title">你的应用已就绪</text>
       <text class="muted">进入高德地图，查看位置并开启驾车导航。</text>
-      <button class="primary" @click="openMap">进入地图</button>
+      <button class="primary" @click="openMap">进入安卓地图</button>
+      <button class="primary" @click="openH5Map">进入H5地图</button>
     </view>
     
   </view>

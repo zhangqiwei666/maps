@@ -1,7 +1,8 @@
 {
   "pages": [
     { "path": "pages/index/index", "style": { "navigationBarTitleText": "首页" } },
-    { "path": "pages/map/index", "style": { "navigationBarTitleText": "地图" } }
+    { "path": "pages/map/index", "style": { "navigationBarTitleText": "地图" } },
+    { "path": "pages/H5Map/index", "style": { "navigationBarTitleText": "高德 H5 导航" } }
   ],
   "globalStyle": {
     "navigationBarTextStyle": "black",
