@@ -1,0 +1,718 @@
+<script setup>
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { onBackPress, onHide, onReady, onShow, onUnload } from '@dcloudio/uni-app'
+import { amapKeys } from '@/config/amap'
+import {
+  checkNativeResult,
+  formatNativeDistance,
+  formatNativeDuration,
+  normalizeNativePoint,
+  normalizeNativeRoutes,
+  parseNativeResult,
+  parseNavigationEvent,
+  routeViewport
+} from '@/utils/native-navigation'
+// #ifdef APP-PLUS
+import {
+  amapPrivacyDidShow,
+  amapUserDidAgreePrivacy,
+  setAmapKey,
+  checkAndRequestLocationPermission,
+  getAmapLocation,
+  searchAmapPoisWithKeywords,
+  searchAmapDrivingRouteForNavi,
+  prepareNaviPermissions,
+  startAmapLocation,
+  stopAmapLocation
+} from '@/uni_modules/pow-amapall'
+// #endif
+
+const ready = ref(false)
+const initializing = ref(false)
+const locating = ref(false)
+const planning = ref(false)
+const preparing = ref(false)
+const mode = ref('plan')
+const message = ref('')
+const locationStatus = ref('')
+const currentFix = ref(null)
+const startPoint = ref(null)
+const endPoint = ref(null)
+const startUsesCurrent = ref(true)
+const fields = ref([
+  { type: 'start', label: '起点', text: '' },
+  { type: 'end', label: '终点', text: '' }
+])
+const searchTarget = ref('')
+const searchResults = ref([])
+const searchMessage = ref('')
+const searching = ref(false)
+const routes = ref([])
+const selectedRouteIndex = ref(0)
+const scrollTarget = ref('')
+const previewMap = ref(null)
+const naviRef = ref(null)
+const initialLocation = ref('116.397428,39.90923,12')
+const navigationStatus = ref('')
+const navigationEventHandler = shallowRef(() => {})
+const roadName = ref('')
+const nextRoadName = ref('')
+const remainingDistance = ref(null)
+const remainingTime = ref(null)
+const speed = ref(null)
+const pendingRequests = new Set()
+const systemInfo = uni.getSystemInfoSync()
+const safeBottom = systemInfo.safeAreaInsets?.bottom || 0
+const bottomPadding = systemInfo.windowWidth * 24 / 750 + safeBottom
+const mapHeight = Math.max(220, Math.round(systemInfo.windowHeight * 0.35))
+const navigationHeight = Math.max(280, systemInfo.windowHeight - 245 - safeBottom)
+const planPanelHeight = Math.max(180, systemInfo.windowHeight - mapHeight - systemInfo.windowWidth * 168 / 750 - safeBottom)
+let androidApp = false
+// #ifdef APP-PLUS
+androidApp = systemInfo.platform === 'android'
+// #endif
+let disposed = false
+let hostVisible = true
+let searchVersion = 0
+let searchTimer = null
+let mapTimer = null
+let navigationTimer = null
+let navigationSession = 0
+let tracking = false
+let viewLoaded = false
+let naviInitialized = false
+let selectionRequested = false
+let gpsRequested = false
+
+const busy = computed(() => initializing.value || locating.value || planning.value || preparing.value || mode.value !== 'plan')
+const selectedRoute = computed(() => routes.value[selectedRouteIndex.value] || null)
+const canPlan = computed(() => ready.value && startPoint.value && endPoint.value && !busy.value)
+const canNavigate = computed(() => selectedRoute.value && !busy.value)
+const locationText = computed(() => currentFix.value
+  ? `经度 ${currentFix.value.lon.toFixed(6)}，纬度 ${currentFix.value.lat.toFixed(6)}`
+  : '等待定位')
+const locationTime = computed(() => currentFix.value
+  ? new Date(currentFix.value.updatedAt).toLocaleTimeString('zh-CN', { hour12: false })
+  : '')
+
+function errorText(error) {
+  return error?.message || '操作失败，请重试'
+}
+
+function requestPlugin(execute, timeout = 20000) {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const finish = (error, result) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      pendingRequests.delete(cancel)
+      if (error) reject(error)
+      else resolve(result)
+    }
+    const cancel = () => finish(new Error('页面已关闭'))
+    const timer = setTimeout(() => finish(new Error('请求超时，请检查网络和权限后重试')), timeout)
+    pendingRequests.add(cancel)
+    try {
+      execute(value => {
+        try {
+          finish(null, checkNativeResult(parseNativeResult(value)))
+        } catch (error) {
+          finish(error)
+        }
+      })
+    } catch (error) {
+      finish(error)
+    }
+  })
+}
+
+async function ensurePrivacy() {
+  const consentKey = 'amap-native-privacy-v1'
+  if (uni.getStorageSync(consentKey) === true) return
+  const agreed = await new Promise(resolve => {
+    uni.showModal({
+      title: '使用高德地图',
+      content: '高德 SDK 将提供地图、地点搜索和导航。定位及实时导航需要使用你的位置信息，是否同意启用？',
+      confirmText: '同意启用',
+      cancelText: '暂不启用',
+      success: result => resolve(result.confirm),
+      fail: () => resolve(false)
+    })
+  })
+  if (!agreed) throw new Error('启用地图需要同意位置服务，点击重试可重新选择。')
+  uni.setStorageSync(consentKey, true)
+}
+
+async function initialize() {
+  if (!androidApp || disposed || initializing.value || ready.value) return
+  initializing.value = true
+  message.value = ''
+  // #ifdef APP-PLUS
+  try {
+    if (!amapKeys.android) throw new Error('请配置 Android 高德 Key')
+    await ensurePrivacy()
+    if (disposed) return
+    amapPrivacyDidShow()
+    amapUserDidAgreePrivacy()
+    // 插件的 Android Key 固定使用第二个参数。
+    setAmapKey('', amapKeys.android)
+    ready.value = true
+    await locateStart()
+  } catch (error) {
+    if (!disposed) message.value = errorText(error)
+  } finally {
+    initializing.value = false
+    scheduleMapDraw()
+  }
+  // #endif
+}
+
+function updateCurrentFix(value) {
+  const result = checkNativeResult(parseNativeResult(value))
+  const point = normalizeNativePoint(result, '当前位置')
+  if (!point) throw new Error('未获取到有效位置，请开启手机定位后重试')
+  currentFix.value = { ...point, updatedAt: Date.now() }
+  locationStatus.value = ''
+  return point
+}
+
+async function fetchCurrentFix() {
+  // #ifdef APP-PLUS
+  const result = await requestPlugin(done => getAmapLocation({ needAddress: true, accuracy: 5 }, done))
+  if (disposed) return null
+  return updateCurrentFix(result)
+  // #endif
+  return null
+}
+
+function applyCurrentStart(point) {
+  startPoint.value = { ...point, name: '当前位置' }
+  fields.value[0].text = '当前位置'
+  startUsesCurrent.value = true
+}
+
+async function locateStart() {
+  if (!ready.value || locating.value || planning.value || preparing.value || mode.value !== 'plan') return
+  locating.value = true
+  locationStatus.value = '正在获取当前位置…'
+  closeSearch()
+  // #ifdef APP-PLUS
+  try {
+    await requestPlugin(done => checkAndRequestLocationPermission(done))
+    if (disposed) return
+    const point = await fetchCurrentFix()
+    if (!point) return
+    invalidateRoutes()
+    applyCurrentStart(point)
+    initialLocation.value = `${point.lon},${point.lat},15`
+    scheduleMapDraw()
+  } catch (error) {
+    if (!disposed) locationStatus.value = errorText(error)
+  } finally {
+    locating.value = false
+  }
+  // #endif
+}
+
+function invalidateRoutes() {
+  routes.value = []
+  selectedRouteIndex.value = 0
+  message.value = ''
+}
+
+function closeSearch() {
+  clearTimeout(searchTimer)
+  searchVersion += 1
+  searchTarget.value = ''
+  searchResults.value = []
+  searchMessage.value = ''
+  searching.value = false
+}
+
+function onPointInput(field, event) {
+  if (!ready.value || busy.value) return
+  field.text = event.detail.value
+  closeSearch()
+  searchTarget.value = field.type
+  if (field.type === 'start') {
+    startPoint.value = null
+    startUsesCurrent.value = false
+  } else {
+    endPoint.value = null
+  }
+  invalidateRoutes()
+  scheduleMapDraw()
+  if (!field.text.trim()) return
+  searching.value = true
+  searchTimer = setTimeout(searchPlaces, 350)
+}
+
+function onPointFocus(field) {
+  if (!ready.value || busy.value) return
+  closeSearch()
+  searchTarget.value = field.type
+  const point = field.type === 'start' ? startPoint.value : endPoint.value
+  if (field.text.trim() && !point) void searchPlaces()
+}
+
+async function searchPlaces() {
+  clearTimeout(searchTimer)
+  const field = fields.value.find(item => item.type === searchTarget.value)
+  if (!ready.value || busy.value || !field?.text.trim()) return
+  const version = ++searchVersion
+  searching.value = true
+  searchMessage.value = ''
+  searchResults.value = []
+  // #ifdef APP-PLUS
+  try {
+    const result = await requestPlugin(done => searchAmapPoisWithKeywords(field.text.trim(), '', done, { includeSubPois: true }))
+    if (disposed || version !== searchVersion) return
+    if (!Array.isArray(result.pois)) throw new Error('地点搜索返回异常，请重试')
+    searchResults.value = result.pois.flatMap(poi => [
+      poi,
+      ...(poi.subPois || []).map(child => ({ ...child, address: child.address || poi.address }))
+    ]).map(poi => normalizeNativePoint(poi)).filter(Boolean)
+    if (!searchResults.value.length) searchMessage.value = '未找到地点，请输入城市及具体位置。'
+  } catch (error) {
+    if (!disposed && version === searchVersion) searchMessage.value = errorText(error)
+  } finally {
+    if (version === searchVersion) searching.value = false
+  }
+  // #endif
+}
+
+function selectPoint(point) {
+  if (busy.value || !searchTarget.value) return
+  const field = fields.value.find(item => item.type === searchTarget.value)
+  field.text = point.name
+  if (field.type === 'start') {
+    startPoint.value = point
+    startUsesCurrent.value = false
+  } else {
+    endPoint.value = point
+  }
+  closeSearch()
+  invalidateRoutes()
+  scheduleMapDraw()
+}
+
+async function planRoutes() {
+  if (!canPlan.value) return
+  planning.value = true
+  closeSearch()
+  invalidateRoutes()
+  // #ifdef APP-PLUS
+  try {
+    if (startUsesCurrent.value) {
+      const point = await fetchCurrentFix()
+      if (!point) return
+      applyCurrentStart(point)
+    }
+    const start = startPoint.value
+    const end = endPoint.value
+    if (start.lon === end.lon && start.lat === end.lat) throw new Error('起点与终点相同，请重新选择')
+    // 高德导航 SDK 多路线接口返回的 pathId 用于内嵌导航精确选线。
+    const result = await requestPlugin(done => searchAmapDrivingRouteForNavi(start.lat, start.lon, end.lat, end.lon, 5, done), 45000)
+    if (disposed) return
+    routes.value = normalizeNativeRoutes(result)
+    selectedRouteIndex.value = 0
+    scheduleMapDraw()
+    await nextTick()
+    if (!disposed) {
+      scrollTarget.value = ''
+      await nextTick()
+      scrollTarget.value = 'native-route-options'
+    }
+  } catch (error) {
+    if (!disposed) message.value = errorText(error)
+  } finally {
+    planning.value = false
+  }
+  // #endif
+}
+
+function selectRoute(index) {
+  if (busy.value || !routes.value[index]) return
+  selectedRouteIndex.value = index
+  scheduleMapDraw()
+}
+
+function scheduleMapDraw() {
+  clearTimeout(mapTimer)
+  if (disposed || !hostVisible || mode.value !== 'plan' || !ready.value) return
+  mapTimer = setTimeout(drawMap, 350)
+}
+
+function drawMap() {
+  const controller = previewMap.value
+  if (!controller || disposed || !hostVisible || mode.value !== 'plan') return
+  try {
+    controller.removeAllMarkers()
+    controller.removeAllPolylines()
+    const markers = [
+      { id: 'route-start', point: startPoint.value, title: '起点' },
+      { id: 'route-end', point: endPoint.value, title: '终点' }
+    ].filter(item => item.point).map(item => ({
+      id: item.id, lat: item.point.lat, lng: item.point.lon, title: item.title,
+      subtitle: item.point.name,
+      callout: { content: `${item.title} · ${item.point.name}`, fontSize: 13 }
+    }))
+    if (markers.length) controller.addMarkers(JSON.stringify(markers))
+    const orderedRoutes = routes.value.filter((_, index) => index !== selectedRouteIndex.value)
+    if (selectedRoute.value) orderedRoutes.push(selectedRoute.value)
+    orderedRoutes.forEach(route => {
+      if (route.points.length < 2) return
+      const active = route.pathId === selectedRoute.value?.pathId
+      controller.drawPolyline(JSON.stringify({
+        id: `route-${route.pathId}`, points: route.points,
+        width: active ? 18 : 12, color: active ? '#FF2864ED' : '#665F7CA8',
+        lineCapType: 'LineCapRound', lineJoinType: 'LineJoinRound', zIndex: active ? 999 : 100
+      }))
+    })
+    const points = selectedRoute.value?.points.length
+      ? selectedRoute.value.points
+      : markers.map(marker => `${marker.lng},${marker.lat}`)
+    const viewport = routeViewport(points, systemInfo.windowWidth, mapHeight)
+    if (viewport) {
+      controller.moveTo(JSON.stringify({ lng: viewport.lng, lat: viewport.lat, animate: true }))
+      controller.zoomTo(JSON.stringify({ zoomLevel: viewport.zoomLevel }))
+    }
+  } catch (error) {
+    if (!disposed) message.value = `地图更新失败。${errorText(error)}`
+  }
+}
+
+async function syncPreviewLifecycle(method) {
+  await nextTick()
+  if (!disposed) previewMap.value?.[method]?.()
+}
+
+async function startNavigation() {
+  if (!canNavigate.value) return
+  const session = ++navigationSession
+  preparing.value = true
+  message.value = ''
+  closeSearch()
+  // #ifdef APP-PLUS
+  try {
+    await requestPlugin(done => prepareNaviPermissions(value => {
+      if (session !== navigationSession && mode.value === 'plan') stopAmapLocation()
+      done(value)
+    }), 90000)
+    if (disposed || session !== navigationSession) return
+    viewLoaded = false
+    naviInitialized = false
+    selectionRequested = false
+    gpsRequested = false
+    navigationEventHandler.value = event => onNavigationEvent(event, session)
+    roadName.value = ''
+    nextRoadName.value = ''
+    speed.value = null
+    remainingDistance.value = selectedRoute.value.distance
+    remainingTime.value = selectedRoute.value.duration
+    previewMap.value?.notifyHostPageHide?.()
+    mode.value = 'starting'
+    navigationStatus.value = '正在加载高德导航视图…'
+    navigationTimer = setTimeout(() => {
+      if (session === navigationSession && mode.value === 'starting') stopNavigation('导航启动超时，请重新生成路线后重试。')
+    }, 25000)
+    await nextTick()
+    trySelectNavigationRoute()
+  } catch (error) {
+    if (!disposed && session === navigationSession) {
+      stopAmapLocation()
+      message.value = errorText(error)
+    }
+  } finally {
+    if (session === navigationSession) preparing.value = false
+  }
+  // #endif
+}
+
+function trySelectNavigationRoute() {
+  if (disposed || mode.value !== 'starting' || !viewLoaded || !naviInitialized || selectionRequested || !naviRef.value) return
+  try {
+    if (!selectedRoute.value) throw new Error('路线已失效，请重新生成')
+    selectionRequested = true
+    navigationStatus.value = '正在载入所选路线…'
+    naviRef.value.selectRoute(selectedRoute.value.pathId)
+  } catch (error) {
+    stopNavigation(errorText(error))
+  }
+}
+
+function startLiveLocation(session) {
+  if (tracking) return
+  // #ifdef APP-PLUS
+  try {
+    // 结束权限准备阶段的定位，开启当前导航页的位置回调。
+    stopAmapLocation()
+    tracking = true
+    startAmapLocation({ need_bg: false, needAddress: false, accuracy: 5, interval: 2000 }, value => {
+      if (disposed || session !== navigationSession || mode.value !== 'navigating') return
+      try {
+        updateCurrentFix(value)
+      } catch (error) {
+        locationStatus.value = errorText(error)
+      }
+    })
+  } catch (error) {
+    tracking = false
+    locationStatus.value = errorText(error)
+  }
+  // #endif
+}
+
+function onNavigationEvent(event, session = navigationSession) {
+  if (disposed || session !== navigationSession || mode.value === 'plan') return
+  try {
+    const detail = parseNavigationEvent(event)
+    switch (detail.event) {
+      case 'initNavi':
+        if (detail.success !== true) throw new Error(detail.message || '高德导航初始化失败')
+        naviInitialized = true
+        void nextTick(trySelectNavigationRoute)
+        break
+      case 'naviViewLoaded':
+        viewLoaded = true
+        void nextTick(trySelectNavigationRoute)
+        break
+      case 'routeSelected':
+        if (mode.value !== 'starting' || !selectionRequested || gpsRequested || Number(detail.routeId) !== selectedRoute.value?.pathId) return
+        gpsRequested = true
+        navigationStatus.value = '正在启动 GPS 实时导航…'
+        naviRef.value.startGPSNavi()
+        break
+      case 'startNavi':
+        if (!gpsRequested) return
+        clearTimeout(navigationTimer)
+        mode.value = 'navigating'
+        navigationStatus.value = '实时导航中'
+        uni.setKeepScreenOn({ keepScreenOn: true })
+        startLiveLocation(navigationSession)
+        break
+      case 'naviInfoUpdate':
+        if (mode.value !== 'navigating') return
+        roadName.value = detail.curRoadName || ''
+        nextRoadName.value = detail.nextRoadName || ''
+        remainingDistance.value = detail.remainDistance == null ? remainingDistance.value : Number(detail.remainDistance)
+        remainingTime.value = detail.remainTime == null ? remainingTime.value : Number(detail.remainTime)
+        speed.value = detail.curSpeed == null ? speed.value : Number(detail.curSpeed)
+        navigationStatus.value = '实时导航中'
+        break
+      case 'recalculateRoute':
+        navigationStatus.value = detail.reason === 'yaw' ? '偏离路线，高德正在重新规划…' : '高德正在更新路线…'
+        break
+      case 'calculateRoute':
+        if (detail.success === false && detail.status !== 'calculating') throw new Error(detail.message || '高德重新算路失败')
+        break
+      case 'arriveDestination':
+        stopNavigation('已到达目的地，导航结束。')
+        break
+      case 'stopNavi':
+      case 'goBack':
+        stopNavigation('导航已结束。')
+        break
+      case 'error':
+        throw new Error(detail.message || '导航发生错误，请重新生成路线')
+    }
+  } catch (error) {
+    stopNavigation(errorText(error))
+  }
+}
+
+function stopNavigation(status = '导航已结束。') {
+  const controller = naviRef.value
+  navigationSession += 1
+  mode.value = 'plan'
+  preparing.value = false
+  clearTimeout(navigationTimer)
+  navigationTimer = null
+  tracking = false
+  // #ifdef APP-PLUS
+  try { controller?.stopNavi?.() } catch (error) { console.warn('停止导航失败', error) }
+  try { stopAmapLocation() } catch (error) { console.warn('停止定位失败', error) }
+  // #endif
+  uni.setKeepScreenOn({ keepScreenOn: false })
+  invalidateRoutes()
+  message.value = status
+  scheduleMapDraw()
+}
+
+watch(previewMap, controller => {
+  if (!controller || disposed || !hostVisible) return
+  void syncPreviewLifecycle('notifyHostPageShow')
+  scheduleMapDraw()
+})
+watch(naviRef, () => { void nextTick(trySelectNavigationRoute) })
+onReady(initialize)
+onShow(() => {
+  hostVisible = true
+  void syncPreviewLifecycle('notifyHostPageShow')
+  scheduleMapDraw()
+})
+onHide(() => {
+  hostVisible = false
+  closeSearch()
+  clearTimeout(mapTimer)
+  void syncPreviewLifecycle('notifyHostPageHide')
+})
+onBackPress(() => {
+  if (mode.value !== 'plan' || preparing.value) {
+    stopNavigation()
+    return true
+  }
+  return false
+})
+onUnload(() => {
+  disposed = true
+  navigationSession += 1
+  clearTimeout(searchTimer)
+  clearTimeout(mapTimer)
+  clearTimeout(navigationTimer)
+  // #ifdef APP-PLUS
+  try { previewMap.value?.notifyHostPageHide?.() } catch (error) { console.warn('释放地图失败', error) }
+  try { naviRef.value?.stopNavi?.() } catch (error) { console.warn('释放导航失败', error) }
+  try { stopAmapLocation() } catch (error) { console.warn('释放定位失败', error) }
+  // #endif
+  if (androidApp) uni.setKeepScreenOn({ keepScreenOn: false })
+  pendingRequests.forEach(cancel => cancel())
+})
+</script>
+
+<template>
+  <view class="native-page" :style="{ paddingBottom: bottomPadding + 'px' }" @click="closeSearch">
+    <view v-if="!androidApp" class="panel">
+      <text class="page-title">高德原生导航</text>
+      <text class="muted">请使用包含 pow-amapall 插件的 Android 自定义基座或 APK 运行。</text>
+    </view>
+    <!-- #ifdef APP-PLUS -->
+    <view v-else-if="mode === 'plan'">
+      <view class="preview-shell" :style="{ height: mapHeight + 'px' }">
+        <pow-amapall v-if="ready && !initializing" ref="previewMap" class="native-map" :style="{ height: mapHeight + 'px' }" :initlocation="initialLocation" />
+        <view v-if="initializing || !ready" class="loading-state">
+          <text>{{ initializing ? '正在加载当前位置地图…' : '地图尚未启用' }}</text>
+          <text v-if="message" class="status">{{ message }}</text>
+          <button v-if="!initializing" class="small-button" @click="initialize">重试</button>
+        </view>
+      </view>
+      <view class="location-strip">
+        <view class="location-copy">
+          <text class="location-coordinate">{{ locationText }}</text>
+          <text v-if="locationStatus" class="status">{{ locationStatus }}</text>
+        </view>
+        <button class="small-button" :disabled="!ready || busy" :loading="locating" @click="locateStart">我的位置</button>
+      </view>
+      <scroll-view class="plan-content" scroll-y :style="{ height: planPanelHeight + 'px' }" :scroll-into-view="scrollTarget" scroll-with-animation>
+      <view class="panel route-form">
+        <view v-for="field in fields" :key="field.type" class="location-field" :class="{ active: searchTarget === field.type }" @click.stop>
+          <view class="location-row">
+          <text class="field-label" :class="field.type">{{ field.label }}</text>
+          <view class="field-content">
+            <input :value="field.text" class="location-input" :placeholder="`输入${field.label}，从下拉列表选择`" :disabled="!ready || busy" confirm-type="search" @input="onPointInput(field, $event)" @focus="onPointFocus(field)" @confirm="searchPlaces" />
+            <text v-if="field.type === 'start' && startPoint" class="address">{{ startPoint.address }}</text>
+            <text v-if="field.type === 'end' && endPoint" class="address">{{ endPoint.address }}</text>
+          </view>
+          </view>
+          <scroll-view v-if="searchTarget === field.type && (searching || searchMessage || searchResults.length)" scroll-y class="suggestions" :style="{ height: (searchResults.length ? Math.min(220, searchResults.length * 72) : 70) + 'px' }">
+            <text v-if="searching" class="search-state">正在查找地点…</text>
+            <text v-else-if="searchMessage" class="search-state">{{ searchMessage }}</text>
+            <view v-for="(point, index) in searchResults" :key="point.poiId + '-' + index" class="suggestion" @click="selectPoint(point)">
+              <text class="place-name">{{ point.name }}</text>
+              <text class="address">{{ point.address || '经纬度 ' + point.lon.toFixed(6) + ', ' + point.lat.toFixed(6) }}</text>
+            </view>
+          </scroll-view>
+        </view>
+        <button class="primary" :disabled="!canPlan" :loading="planning" @click="planRoutes">生成路线方案</button>
+        <text v-if="message && ready" class="status" role="status">{{ message }}</text>
+      </view>
+      <view v-if="routes.length" id="native-route-options" class="panel route-options">
+        <text class="section-title">选择驾车路线</text>
+        <view v-for="(route, index) in routes" :key="route.pathId" class="route-option" :class="{ 'route-selected': selectedRouteIndex === index }" @click="selectRoute(index)">
+          <view class="route-option-header">
+            <text class="route-name">方案 {{ index + 1 }}</text>
+            <text v-if="selectedRouteIndex === index" class="selected-text">已选中</text>
+          </view>
+          <view class="route-metrics">
+            <text class="route-duration">{{ formatNativeDuration(route.duration) }}</text>
+            <text class="route-metric">{{ formatNativeDistance(route.distance) }}</text>
+            <text v-if="route.trafficLightCount != null" class="route-metric">{{ route.trafficLightCount }} 个红绿灯</text>
+          </view>
+        </view>
+        <button class="primary" :disabled="!canNavigate" :loading="preparing" @click="startNavigation">按所选路线开始导航</button>
+      </view>
+      </scroll-view>
+    </view>
+    <view v-else class="navigation-layout">
+      <view class="navigation-info">
+        <text class="navigation-status" role="status">{{ navigationStatus }}</text>
+        <text v-if="roadName" class="current-road">{{ roadName }}</text>
+        <text v-if="nextRoadName" class="next-road">下一道路 {{ nextRoadName }}</text>
+        <view class="navigation-metrics">
+          <text v-if="remainingDistance != null" class="navigation-metric">剩余 {{ formatNativeDistance(remainingDistance) }}</text>
+          <text v-if="remainingTime != null" class="navigation-metric">{{ formatNativeDuration(remainingTime) }}</text>
+          <text v-if="speed != null" class="navigation-metric">{{ Math.round(speed) }} km/h</text>
+        </view>
+      </view>
+      <view :style="{ height: navigationHeight + 'px' }">
+        <pow-amap-navi ref="naviRef" class="native-navigation" :style="{ height: navigationHeight + 'px' }" :is-travel-mode="false" :use-gaode-tts="true" @naviCallback="navigationEventHandler" />
+      </view>
+      <view class="navigation-footer">
+        <text class="location-coordinate">{{ locationText }}</text>
+        <text class="location-updated">{{ locationStatus || (locationTime ? '位置更新于 ' + locationTime : '等待实时位置') }}</text>
+        <button class="stop-button" @click="stopNavigation()">结束导航</button>
+      </view>
+    </view>
+    <!-- #endif -->
+  </view>
+</template>
+
+<style scoped>
+.native-page { flex: 1; padding: 24rpx; background-color: #f4f6fa; }
+.panel { background-color: #ffffff; padding: 28rpx; border-radius: 24rpx; margin-bottom: 24rpx; }
+.page-title { font-size: 36rpx; font-weight: 700; margin-bottom: 20rpx; color: #16243b; }
+.muted { color: #748198; font-size: 28rpx; line-height: 44rpx; }
+.preview-shell { position: relative; overflow: hidden; border-radius: 24rpx; background-color: #e8eef7; }
+.native-map { width: 100%; }
+.native-navigation { width: 100%; }
+.loading-state { position: absolute; top: 0; bottom: 0; left: 0; right: 0; flex-direction: column; align-items: center; justify-content: center; padding: 28rpx; }
+.location-strip { flex-direction: row; align-items: center; padding: 24rpx 0; }
+.location-copy { flex: 1; margin-right: 20rpx; }
+.location-coordinate { color: #53657f; font-size: 23rpx; line-height: 36rpx; }
+.small-button { margin: 0; padding: 0 22rpx; height: 72rpx; line-height: 72rpx; background-color: #e6edff; color: #2864ed; border-radius: 14rpx; font-size: 24rpx; }
+.route-form { position: relative; z-index: 2; }
+.location-field { flex-direction: column; padding: 16rpx 0; }
+.location-row { flex-direction: row; align-items: flex-start; }
+.active { z-index: 3; }
+.field-label { margin-right: 20rpx; line-height: 84rpx; font-size: 26rpx; font-weight: 700; }
+.start { color: #16875b; }
+.end { color: #d45d3b; }
+.field-content { flex: 1; }
+.location-input { height: 84rpx; padding: 0 20rpx; border-radius: 14rpx; background-color: #f4f6fa; font-size: 27rpx; color: #16243b; }
+.address { color: #748198; font-size: 23rpx; line-height: 36rpx; margin-top: 8rpx; }
+.suggestions { margin-top: 12rpx; background-color: #ffffff; border-width: 1rpx; border-color: #e2e7f0; border-radius: 14rpx; }
+.suggestion { padding: 24rpx; border-bottom-width: 1rpx; border-bottom-color: #edf0f5; }
+.place-name { font-size: 28rpx; font-weight: 600; color: #16243b; }
+.search-state { color: #748198; font-size: 26rpx; line-height: 42rpx; padding: 24rpx; }
+.primary { margin-top: 24rpx; padding: 0 24rpx; height: 88rpx; line-height: 88rpx; border-radius: 16rpx; background-color: #2864ed; color: #ffffff; font-size: 28rpx; }
+.status { color: #66758c; font-size: 25rpx; line-height: 40rpx; margin-top: 16rpx; }
+.section-title { font-size: 32rpx; font-weight: 700; margin-bottom: 24rpx; color: #16243b; }
+.route-option { padding: 24rpx; border-width: 2rpx; border-color: #edf0f5; border-radius: 18rpx; margin-top: 18rpx; }
+.route-selected { border-color: #2864ed; background-color: #f1f5ff; }
+.route-option-header { flex-direction: row; align-items: center; justify-content: space-between; }
+.route-name { font-size: 28rpx; font-weight: 600; color: #16243b; }
+.selected-text { color: #2864ed; font-size: 24rpx; }
+.route-metrics { flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 16rpx; }
+.route-metric { margin-right: 20rpx; color: #66758c; font-size: 24rpx; }
+.route-duration { margin-right: 20rpx; color: #16243b; font-size: 34rpx; font-weight: 700; }
+.navigation-info { padding: 24rpx; background-color: #173b71; border-top-left-radius: 20rpx; border-top-right-radius: 20rpx; }
+.navigation-status { color: #d3e3ff; font-size: 24rpx; line-height: 38rpx; }
+.current-road { margin-top: 8rpx; font-size: 34rpx; font-weight: 700; color: #ffffff; }
+.next-road { margin-top: 6rpx; font-size: 24rpx; color: #ffffff; }
+.navigation-metrics { flex-direction: row; flex-wrap: wrap; margin-top: 16rpx; }
+.navigation-metric { margin-right: 20rpx; font-size: 25rpx; color: #ffffff; }
+.navigation-footer { padding: 20rpx; background-color: #ffffff; border-bottom-left-radius: 20rpx; border-bottom-right-radius: 20rpx; }
+.location-updated { margin-top: 4rpx; color: #748198; font-size: 22rpx; }
+.stop-button { margin-top: 16rpx; padding: 0 24rpx; height: 80rpx; line-height: 80rpx; border-radius: 14rpx; background-color: #edf2ff; color: #2864ed; font-size: 28rpx; }
+</style>

@@ -7,6 +7,7 @@ export default {
 </script>
 
 <style>
+/* #ifndef APP-NVUE */
 page {
   background: #f4f6fa;
   color: #16243b;
@@ -20,4 +21,5 @@ button::after { border: 0; }
 .title { display: block; font-size: 40rpx; font-weight: 700; margin-bottom: 18rpx; }
 .muted { color: #748198; line-height: 1.8; }
 .primary { background: #2864ed; color: #fff; border-radius: 18rpx; font-size: 30rpx; margin-top: 32rpx; }
+/* #endif */
 </style>
