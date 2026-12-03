@@ -1,0 +1,129 @@
+{
+  "id": "pow-amapall",
+  "displayName": "高德定位、地图、导航全功能，简单易用，支持安卓iOS鸿蒙",
+  "version": "2.8.2",
+  "description": "高德定位、地图、导航、TTS全能插件，支持安卓/iOS/鸿蒙，单次定位/定位权限/离线地图/地图选位置/骑行步行导航/货车导航，支持功能定制，点下方按钮【进入交流群】",
+  "keywords": [
+    "高德",
+    "定位",
+    "地图",
+    "导航"
+],
+  "repository": "",
+  "engines": {
+    "HBuilderX": "^4.29",
+    "uni-app": "^5.07",
+    "uni-app-x": "^5.07"
+  },
+  "dcloudext": {
+    "type": "component-uts",
+    "sale": {
+      "regular": {
+        "price": "99.00"
+      },
+      "sourcecode": {
+        "price": "2999.00"
+      }
+    },
+    "contact": {
+      "qq": "641207344"
+    },
+    "declaration": {
+      "ads": "无",
+      "data": "插件不采集任何数据",
+      "permissions": "<!--允许访问网络，必选权限--> <uses-permission android:name=\"android.permission.INTERNET\" /> <!--允许获取精确位置，实时导航为必选--> <uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\" /> <!--允许获取粗略位置，实时导航为必选--> <uses-permission android:name=\"android.permission.ACCESS_COARSE_LOCATION\" /> <!--允许获取网络状态，用于网络定位（无gps情况下的定位），若需网络定位功能则必选--> <uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" /> <!--允许获取wifi网络信息，用于网络定位（无gps情况下的定位），若需网络定位功能则必选--> <uses-permission android:name=\"android.permission.ACCESS_WIFI_STATE\" /> <!--允许获取wifi状态改变，用于网络定位（无gps情况下的定位），若需网络定位功能则必选--> <uses-permission android:name=\"android.permission.CHANGE_WIFI_STATE\" /> <!--后台获取位置信息，若需后台定位或持续导航则必选--> <uses-permission android:name=\"android.permission.ACCESS_BACKGROUND_LOCATION\" /> <!--用于申请调用A-GPS模块,卫星定位加速--> <uses-permission android:name=\"android.permission.ACCESS_LOCATION_EXTRA_COMMANDS\" /> <!--允许写入扩展存储，用于写入缓存定位数据--> <uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" /> <!--用于用户链接蓝牙时，在导航组件页面的蓝牙连接提醒，建立链接后开发者可选用蓝牙通道进行tts播报--> <uses-permission android:name=\"android.permission.BLUETOOTH\" /> <!--用与导航状态中保持屏幕常亮--> <uses-permission android:name=\"android.permission.WAKE_LOCK\"/> <!--允许写设备缓存，用于问题排查--> <uses-permission android:name=\"android.permission.WRITE_SETTINGS\" /> <!--允许读设备等信息，用于问题排查--> <uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" /> <!--申请忽略电池优化--> <uses-permission android:name=\"android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS\" />"
+    },
+    "npmurl": "",
+    "darkmode": "x",
+    "i18n": "x",
+    "widescreen": "√",
+    "vapor": "x"
+  },
+  "uni_modules": {
+    "dependencies": [],
+    "encrypt": [],
+    "platforms": {
+      "cloud": {
+        "tcb": "√",
+        "aliyun": "√",
+        "alipay": "√"
+      },
+      "client": {
+        "uni-app": {
+          "vue": {
+            "vue2": {
+                "extVersion": "2.8.2",
+                "minVersion": ""
+            },
+            "vue3": {
+                "extVersion": "2.8.2",
+                "minVersion": ""
+            }
+          },
+          "web": {
+            "safari": "-",
+            "chrome": "-"
+          },
+          "app": {
+            "vue": {
+                "extVersion": "2.8.2",
+                "minVersion": ""
+            },
+            "nvue": {
+                "extVersion": "2.8.2",
+                "minVersion": ""
+            },
+            "android": {
+              "extVersion": "2.8.2",
+              "minVersion": "21"
+            },
+            "ios": {
+              "extVersion": "2.8.2",
+              "minVersion": "12"
+            },
+            "harmony": {
+                "extVersion": "2.8.2",
+                "minVersion": "15"
+            }
+          },
+          "mp": {
+            "weixin": "-",
+            "alipay": "-",
+            "toutiao": "-",
+            "baidu": "-",
+            "kuaishou": "-",
+            "jd": "-",
+            "harmony": "-",
+            "qq": "-",
+            "lark": "-",
+            "xhs": "-"
+          },
+          "quickapp": {
+            "huawei": "-",
+            "union": "-"
+          }
+        },
+        "uni-app-x": {
+          "web": {
+            "safari": "-",
+            "chrome": "-"
+          },
+          "app": {
+            "android": {
+              "extVersion": "2.8.2",
+              "minVersion": "21"
+            },
+            "ios": {
+              "extVersion": "2.8.2",
+              "minVersion": "12"
+            },
+            "harmony": "-"
+          },
+          "mp": {
+            "weixin": "-"
+          }
+        }
+      }
+    }
+  }
+}
